@@ -11,3 +11,8 @@
 | Series | Status | MSRV |
 |---|---|---|
 | `0.1.x` | Current | Rust 1.87 |
+
+## Support
+
+Best-effort, no SLA, one named maintainer (see `README.md`). The one committed number is the
+5-business-day acknowledgement for security reports in [`SECURITY.md`](./SECURITY.md).

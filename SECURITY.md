@@ -11,6 +11,10 @@
 
 `aethel-tap` has not yet undergone an independent third-party cryptographic audit and holds no NIST CMVP / FIPS 140-3 validation.
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
-Please report suspected security vulnerabilities privately via GitHub Security Advisories on [`0x307/aethel-tap`](https://github.com/0x307/aethel-tap/security/advisories) rather than opening a public issue.
+Email **security@0x307.com**. Please do not open a public GitHub issue for a suspected
+vulnerability. Include the affected version, reproduction steps and impact if known.
+
+Reports are acknowledged within **5 business days**. Security fixes land on the latest
+published `0.x` minor; older minors are not backported to.
