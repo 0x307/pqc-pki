@@ -12,9 +12,9 @@ Part of the **[0x307](https://0x307.com/crates)** post-quantum trust & transport
 
 - **RFC 9881 (`id-ml-dsa-65`, `2.16.840.1.101.3.4.3.18`)**:
   - Encodes `SubjectPublicKeyInfo` and `AlgorithmIdentifier` with `parameters` strictly `ABSENT` (never `NULL`).
-  - Serializes PKCS#8 private keys using the **RFC 9881 §6 `[0] IMPLICIT` 32-byte seed choice** (`0x80 0x20 || seed`), verified interoperable with **OpenSSL 4**, **Go 1.27 `crypto/tls`** (stock `nats-server` / JetStream cluster routes), and **`aethel-tls`** (`rustls` + `aws-lc-rs`).
-- **RFC 9909 (`id-slh-dsa-sha2-192s`, `2.16.840.1.101.3.4.3.22`)**:
-  - Stateless hash-based root/offline PKI profile with raw 96-byte PKCS#8 private key encoding, independently verified against **OpenSSL 4**.
+  - Serializes PKCS#8 private keys using the **RFC 9881 §6 `[0] IMPLICIT` 32-byte seed choice** (`0x80 0x20 || seed`), intended to interoperate with **OpenSSL 4**, **Go 1.27 `crypto/tls`** and **`aethel-tls`**.
+- **RFC 9909 (`id-slh-dsa-shake-192s`, `2.16.840.1.101.3.4.3.28`, and `id-slh-dsa-sha2-192s`, `2.16.840.1.101.3.4.3.22`)**:
+  - Stateless hash-based root/offline PKI profiles with raw 96-byte PKCS#8 private key encoding.
 - **RFC 5280 Strict Profile Enforcement**:
   - Automatic `UTCTime` (`< 2050`) vs. `GeneralizedTime` (`>= 2050`) `Validity` encoding.
   - Critical `BasicConstraints` (`CA:TRUE, pathlen:0` for direct leaf roots; `CA:FALSE` for leaves) and `KeyUsage`.
@@ -23,6 +23,20 @@ Part of the **[0x307](https://0x307.com/crates)** post-quantum trust & transport
   - Pre-flight `verify_route()` check before rendering or hot-reloading NATS / JetStream broker configurations.
 
 ---
+
+## What runs today vs. what is designed
+
+Key encoding and signature verification come from [`pqc-certs`](https://github.com/0x307/pqc-certs),
+which is not on crates.io yet, so this crate builds only with that repository cloned beside it.
+
+**Runs today:** a round trip that issues and verifies the standard certificate profiles, as
+one test in this repository exercises them.
+
+**Not covered here:** test coverage is thin (a single test) and there is no CI yet. Interoperability
+with OpenSSL 4, Go 1.27 and `aethel-tls` is a design target that no test in this repository
+demonstrates.
+
+None of this has been independently audited, and there is no CMVP / FIPS 140-3 validation.
 
 ## Quick Start
 
@@ -69,12 +83,18 @@ Each repository in the `0x307` transport & PKI suite serves a distinct architect
 
 | Crate | Environment & Crypto Posture | Primary Role |
 |---|---|---|
-| **`aethel-tap`** (this crate) | `std`, Pure-Rust (`pqc-sig` + `x509-cert` + `pkcs8`) | **Standard X.509v3 & PKCS#8 Trust Anchor Provisioning** (RFC 9881 `ML-DSA-65` & RFC 9909 `SLH-DSA-SHA2-192s`) for OpenSSL 4, Go 1.27 `nats-server`, and `aethel-tls`. |
+| **`aethel-tap`** (this crate) | `std`, Pure-Rust (`pqc-certs` + `x509-cert`) | **Standard X.509v3 & PKCS#8 Trust Anchor Provisioning** (RFC 9881 `ML-DSA-65` & RFC 9909 `SLH-DSA-SHA2-192s`) for OpenSSL 4, Go 1.27 `nats-server`, and `aethel-tls`. |
 | [`aethel-tls`](https://github.com/0x307/aethel-tls) | `std`, `tokio` + `rustls` + `aws-lc-rs` | **Hybrid TLS 1.3 Runtime & Hot-Reloading mTLS Engine** (`X25519MLKEM768` key exchange + `ML-DSA-65` mutual TLS, Windows DACL / Unix `0600` key-permission guards, atomic reload, fail-closed policy). |
-| [`pqc-certs`](https://github.com/0x307/pqc-certs) | `#![no_std]` + `alloc`, WASM-native (`wasm32-wasip2`), **100% Zero-Classical** | **Pure-PQC Native Certificates, Dual-Signed `ValidatorRoster`s, Fail-Closed Revocation, `no_std` X.509/PKCS#8 Bridge, and PQ-TAP v1** (ephemeral + static-cert `ML-KEM` KEMTLS + mutual `pqc-sig` PoP without `X25519` or TLS 1.3). |
+| [`pqc-certs`](https://github.com/0x307/pqc-certs) | `#![no_std]` + `alloc`, WASM-native (`wasm32-wasip2`), **100% Zero-Classical** | **Pure-PQC Native Certificates, Dual-Signed `ValidatorRoster`s, Fail-Closed Revocation, and `no_std` X.509/PKCS#8 Bridge** (the base for `aethel-tap`). |
 
 **Audit status:** `aethel-tap` has not yet undergone an independent third-party security audit and holds no NIST CMVP / FIPS 140-3 certificate. See [`SECURITY.md`](./SECURITY.md) and [`STABILITY.md`](./STABILITY.md).
 
+## Maintainer and Support
+
+Ed Johnson is the named maintainer. This is a best-effort, single-maintainer project. See
+[`STABILITY.md`](./STABILITY.md) for the support posture and [`SECURITY.md`](./SECURITY.md) to report a
+vulnerability.
+
 ## License
 
-MIT OR Apache-2.0 — see [`LICENSE-MIT`](./LICENSE-MIT) and [`LICENSE-APACHE`](./LICENSE-APACHE).
+Apache-2.0. See [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE).
