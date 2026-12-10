@@ -1,6 +1,6 @@
 [package]
 name = "aethel-tap"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.87"
 license = "MIT OR Apache-2.0"
@@ -13,8 +13,8 @@ keywords = ["post-quantum", "x509", "pkcs8", "ml-dsa", "pki"]
 categories = ["cryptography", "authentication"]
 
 [dependencies]
-pqc-certs = { version = "0.1.0", path = "../pqc-certs", default-features = false, features = ["std", "ml-dsa", "slh-dsa", "x509"] }
-pqc-sig = "0.5.3"
+pqc-certs = { version = "0.2.0", path = "../pqc-certs", default-features = false, features = ["std", "ml-dsa", "slh-dsa", "x509"] }
+pqc-sig = { version = "0.6.0", path = "../pqc-sig", default-features = false, features = ["std", "ml-dsa", "slh-dsa"] }
 x509-cert = { version = "0.2.5", default-features = false, features = ["std", "pem"] }
 rand = { version = "0.8", default-features = false, features = ["getrandom"] }
 sha3 = { version = "0.10", default-features = false }
