@@ -518,7 +518,10 @@ pub fn verify_leaf_strict(
     let mut ordered_candidates: Vec<&Certificate> = Vec::with_capacity(trusted_roots.len());
     let mut non_matching_ski: Vec<&Certificate> = Vec::new();
     for root in trusted_roots {
-        let ski_matches = match (&aki_hint, root.tbs_certificate.get::<SubjectKeyIdentifier>()?) {
+        let ski_matches = match (
+            &aki_hint,
+            root.tbs_certificate.get::<SubjectKeyIdentifier>()?,
+        ) {
             (Some(aki_id), Some((_, ski))) => aki_id == &ski.0,
             _ => false,
         };
@@ -557,7 +560,10 @@ mod tests {
 
     #[test]
     fn standard_profiles_round_trip_and_cross_verify_with_pqc_certs() {
-        assert_eq!(ML_DSA_65.as_bytes(), pqc_certs::x509::OID_ML_DSA_65.as_bytes());
+        assert_eq!(
+            ML_DSA_65.as_bytes(),
+            pqc_certs::x509::OID_ML_DSA_65.as_bytes()
+        );
         assert_eq!(
             SLH_DSA_SHA2_192S.as_bytes(),
             pqc_certs::x509::OID_SLH_DSA_SHA2_192S.as_bytes()
@@ -627,9 +633,30 @@ mod tests {
 
             verify_signature(&ca, &ca).unwrap();
             verify_signature(&decoded, &ca).unwrap();
-            verify_leaf_strict(&decoded, std::slice::from_ref(&ca), Usage::Route, Some("localhost"), now).unwrap();
-            assert!(verify_leaf_strict(&decoded, std::slice::from_ref(&ca), Usage::Server, Some("localhost"), now).is_err());
-            assert!(verify_leaf_strict(&decoded, std::slice::from_ref(&ca), Usage::Route, Some("wrong.host"), now).is_err());
+            verify_leaf_strict(
+                &decoded,
+                std::slice::from_ref(&ca),
+                Usage::Route,
+                Some("localhost"),
+                now,
+            )
+            .unwrap();
+            assert!(verify_leaf_strict(
+                &decoded,
+                std::slice::from_ref(&ca),
+                Usage::Server,
+                Some("localhost"),
+                now
+            )
+            .is_err());
+            assert!(verify_leaf_strict(
+                &decoded,
+                std::slice::from_ref(&ca),
+                Usage::Route,
+                Some("wrong.host"),
+                now
+            )
+            .is_err());
             if algorithm == Algorithm::MlDsa65 {
                 verify_route(&decoded, &ca, &leaf_key, now).unwrap();
             }
