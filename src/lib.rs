@@ -15,7 +15,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use pqc_certs::{verify_signature_ctx, PqcSigner, PurePqcPolicy};
 use pqc_sig::{SigAlgorithm, SigPublicKey, Signature};
 use rand::{rngs::OsRng, RngCore};
-use sha2::{Digest, Sha256};
+use sha3::digest::{ExtendableOutput, Update, XofReader};
+use sha3::Shake256;
 use x509_cert::certificate::{TbsCertificate, Version};
 use x509_cert::der::asn1::{BitString, Ia5String, ObjectIdentifier, OctetString};
 use x509_cert::der::{DateTime, Encode};
@@ -38,6 +39,9 @@ pub const ML_DSA_65: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1
 /// RFC 9909 OID for `id-slh-dsa-sha2-192s` (`2.16.840.1.101.3.4.3.22`, matching [`pqc_certs::x509::OID_SLH_DSA_SHA2_192S`]).
 pub const SLH_DSA_SHA2_192S: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.22");
+/// RFC 9909 OID for pure-Keccak `id-slh-dsa-shake-192s` (`2.16.840.1.101.3.4.3.28`, matching [`pqc_certs::x509::OID_SLH_DSA_SHAKE_192S`]).
+pub const SLH_DSA_SHAKE_192S: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.28");
 const SERVER_AUTH: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.1");
 const CLIENT_AUTH: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.2");
 
@@ -61,17 +65,25 @@ pub enum Error {
 /// Supported post-quantum X.509 / PKCS#8 signature profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Algorithm {
-    /// NIST FIPS 204 `ML-DSA-65` (RFC 9881) — used for TLS 1.3 handshake authentication in Go 1.27 & Rustls.
+    /// NIST FIPS 204 `ML-DSA-65` (RFC 9881, pure FIPS 202 `SHAKE-256` internally) — used for TLS 1.3 handshake authentication in Go 1.27 & Rustls.
     MlDsa65,
-    /// NIST FIPS 205 `SLH-DSA-SHA2-192s` (RFC 9909) — stateless hash-based profile for offline/OpenSSL 4 verification.
+    /// NIST FIPS 205 `SLH-DSA-SHAKE-192s` (RFC 9909, pure FIPS 202 `SHAKE-256` internally) — quantum-native stateless hash-based profile.
+    SlhDsaShake192s,
+    /// NIST FIPS 205 `SLH-DSA-SHA2-192s` (RFC 9909, SHA-2 hybrid bridge) — stateless hash-based profile for SHA-2 PKI interoperability.
     SlhDsaSha2_192s,
 }
 
 impl Algorithm {
+    /// Returns `true` when the signature scheme uses exclusively FIPS 202 (`SHAKE-256`) internals (`MlDsa65`, `SlhDsaShake192s`).
+    pub const fn is_pure_pqc(self) -> bool {
+        matches!(self, Self::MlDsa65 | Self::SlhDsaShake192s)
+    }
+
     /// Returns the IETF LAMPS ASN.1 `ObjectIdentifier` for this algorithm.
     pub fn oid(self) -> ObjectIdentifier {
         match self {
             Self::MlDsa65 => ML_DSA_65,
+            Self::SlhDsaShake192s => SLH_DSA_SHAKE_192S,
             Self::SlhDsaSha2_192s => SLH_DSA_SHA2_192S,
         }
     }
@@ -79,6 +91,7 @@ impl Algorithm {
     const fn sig_algorithm(self) -> SigAlgorithm {
         match self {
             Self::MlDsa65 => SigAlgorithm::MlDsa65,
+            Self::SlhDsaShake192s => SigAlgorithm::SlhDsaShake192s,
             Self::SlhDsaSha2_192s => SigAlgorithm::SlhDsaSha2_192s,
         }
     }
@@ -86,6 +99,7 @@ impl Algorithm {
     fn from_sig_algorithm(alg: SigAlgorithm) -> Result<Self, Error> {
         match alg {
             SigAlgorithm::MlDsa65 => Ok(Self::MlDsa65),
+            SigAlgorithm::SlhDsaShake192s => Ok(Self::SlhDsaShake192s),
             SigAlgorithm::SlhDsaSha2_192s => Ok(Self::SlhDsaSha2_192s),
             _ => Err(Error::Key),
         }
@@ -94,6 +108,7 @@ impl Algorithm {
     fn from_oid(oid: ObjectIdentifier) -> Result<Self, Error> {
         match oid {
             ML_DSA_65 => Ok(Self::MlDsa65),
+            SLH_DSA_SHAKE_192S => Ok(Self::SlhDsaShake192s),
             SLH_DSA_SHA2_192S => Ok(Self::SlhDsaSha2_192s),
             _ => Err(Error::Key),
         }
@@ -391,7 +406,11 @@ fn issue(
 
 fn identifier(key: &SubjectPublicKeyInfoOwned) -> Result<OctetString, Error> {
     let bytes = key.subject_public_key.as_bytes().ok_or(Error::Key)?;
-    Ok(OctetString::new(&Sha256::digest(bytes)[..20])?)
+    let mut hasher = Shake256::default();
+    hasher.update(bytes);
+    let mut ski = [0u8; 20];
+    hasher.finalize_xof().read(&mut ski);
+    Ok(OctetString::new(ski)?)
 }
 
 /// Checks the certificate's signature against the supplied issuer using [`pqc_certs::verify_signature_ctx`].
@@ -438,6 +457,13 @@ mod tests {
             pqc_certs::x509::OID_SLH_DSA_SHA2_192S.as_bytes()
         );
         assert_eq!(
+            SLH_DSA_SHAKE_192S.as_bytes(),
+            pqc_certs::x509::OID_SLH_DSA_SHAKE_192S.as_bytes()
+        );
+        assert!(Algorithm::MlDsa65.is_pure_pqc());
+        assert!(Algorithm::SlhDsaShake192s.is_pure_pqc());
+        assert!(!Algorithm::SlhDsaSha2_192s.is_pure_pqc());
+        assert_eq!(
             SERVER_AUTH.as_bytes(),
             pqc_certs::x509::OID_KP_SERVER_AUTH.as_bytes()
         );
@@ -450,7 +476,11 @@ mod tests {
         let window = validity(now, Duration::from_secs(3600)).unwrap();
         let policy = PurePqcPolicy::level3_default();
 
-        for algorithm in [Algorithm::MlDsa65, Algorithm::SlhDsaSha2_192s] {
+        for algorithm in [
+            Algorithm::MlDsa65,
+            Algorithm::SlhDsaShake192s,
+            Algorithm::SlhDsaSha2_192s,
+        ] {
             let ca_key = Key::generate(algorithm).unwrap();
             let ca = self_signed_ca(&ca_key, "CN=root".parse().unwrap(), window).unwrap();
             let leaf_key = Key::generate(algorithm).unwrap();

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.87"
 license = "MIT OR Apache-2.0"
-description = "Post-quantum X.509v3 and PKCS#8 private PKI provisioning (RFC 9881 ML-DSA-65 & RFC 9909 SLH-DSA-SHA2-192s) for OpenSSL 4, Go 1.27, and Rustls"
+description = "Post-quantum X.509v3 and PKCS#8 private PKI provisioning (RFC 9881 ML-DSA-65 & RFC 9909 SLH-DSA-SHAKE-192s / SLH-DSA-SHA2-192s) for OpenSSL 4, Go 1.27, and Rustls"
 homepage = "https://0x307.com/crates"
 repository = "https://github.com/0x307/aethel-tap"
 documentation = "https://docs.rs/aethel-tap"
@@ -17,6 +17,6 @@ pqc-certs = { version = "0.1.0", path = "../pqc-certs", default-features = false
 pqc-sig = "0.5.3"
 x509-cert = { version = "0.2.5", default-features = false, features = ["std", "pem"] }
 rand = { version = "0.8", default-features = false, features = ["getrandom"] }
-sha2 = "0.10"
+sha3 = { version = "0.10", default-features = false }
 thiserror = "2"
 zeroize = "1"
