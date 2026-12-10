@@ -1,8 +1,10 @@
 //! # `aethel-tap` — Trust Anchor Provisioning for Post-Quantum X.509 & PKCS#8 Private PKI
 //!
-//! Private PKI issuance with the pure ML-DSA and SLH-DSA profiles of RFCs 9881 and 9909,
-//! proven interoperable with OpenSSL 4, Go 1.27 `crypto/tls` (`nats-server` / JetStream routes),
-//! and `aethel-tls` (`rustls` + `aws-lc-rs`).
+//! Ergonomic `x509_cert::Certificate` / `SystemTime` private PKI provisioning layer built on top
+//! of [`pqc_certs::x509`] (delegating RFC 9881 `ML-DSA-65` and RFC 9909 `SLH-DSA-SHA2-192s`
+//! PKCS#8 private-key serialization/parsing, OID definitions, and cryptographic signature
+//! verification directly to `pqc-certs`), proven interoperable with OpenSSL 4, Go 1.27
+//! `crypto/tls` (`nats-server` / JetStream routes), and `aethel-tls` (`rustls` + `aws-lc-rs`).
 //!
 //! Transport implementations apply their own hostname, EKU, and path validation policies.
 
@@ -10,15 +12,13 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pkcs8::PrivateKeyInfo;
-use pqc_sig::{fips204::MlDsa65Keypair, fips205::SlhDsaSha2_192sKeypair};
+use pqc_certs::{verify_signature_ctx, PqcSigner, PurePqcPolicy};
 use pqc_sig::{SigAlgorithm, SigPublicKey, Signature};
 use rand::{rngs::OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use x509_cert::certificate::{TbsCertificate, Version};
 use x509_cert::der::asn1::{BitString, Ia5String, ObjectIdentifier, OctetString};
-use x509_cert::der::pem;
-use x509_cert::der::{DateTime, Decode, Encode};
+use x509_cert::der::{DateTime, Encode};
 use x509_cert::ext::pkix::{
     name::GeneralName, AuthorityKeyIdentifier, BasicConstraints, ExtendedKeyUsage, KeyUsage,
     KeyUsages, SubjectAltName, SubjectKeyIdentifier,
@@ -33,9 +33,9 @@ pub use x509_cert::der::{pem::LineEnding, Error as DerError};
 pub use x509_cert::der::{DecodePem, EncodePem};
 pub use x509_cert::{name::Name, Certificate};
 
-/// RFC 9881 OID for `id-ml-dsa-65` (`2.16.840.1.101.3.4.3.18`).
+/// RFC 9881 OID for `id-ml-dsa-65` (`2.16.840.1.101.3.4.3.18`, matching [`pqc_certs::x509::OID_ML_DSA_65`]).
 pub const ML_DSA_65: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
-/// RFC 9909 OID for `id-slh-dsa-sha2-192s` (`2.16.840.1.101.3.4.3.22`).
+/// RFC 9909 OID for `id-slh-dsa-sha2-192s` (`2.16.840.1.101.3.4.3.22`, matching [`pqc_certs::x509::OID_SLH_DSA_SHA2_192S`]).
 pub const SLH_DSA_SHA2_192S: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.22");
 const SERVER_AUTH: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.1");
@@ -76,6 +76,21 @@ impl Algorithm {
         }
     }
 
+    const fn sig_algorithm(self) -> SigAlgorithm {
+        match self {
+            Self::MlDsa65 => SigAlgorithm::MlDsa65,
+            Self::SlhDsaSha2_192s => SigAlgorithm::SlhDsaSha2_192s,
+        }
+    }
+
+    fn from_sig_algorithm(alg: SigAlgorithm) -> Result<Self, Error> {
+        match alg {
+            SigAlgorithm::MlDsa65 => Ok(Self::MlDsa65),
+            SigAlgorithm::SlhDsaSha2_192s => Ok(Self::SlhDsaSha2_192s),
+            _ => Err(Error::Key),
+        }
+    }
+
     fn from_oid(oid: ObjectIdentifier) -> Result<Self, Error> {
         match oid {
             ML_DSA_65 => Ok(Self::MlDsa65),
@@ -85,33 +100,22 @@ impl Algorithm {
     }
 }
 
-/// Post-quantum signing keypair supporting RFC 9881 / RFC 9909 PKCS#8 PEM serialization.
-pub struct Key(KeyPair);
-
-enum KeyPair {
-    Ml(Box<MlDsa65Keypair>),
-    Slh(Box<SlhDsaSha2_192sKeypair>),
-}
+/// Post-quantum signing keypair delegating RFC 9881 / RFC 9909 PKCS#8 serialization and signing
+/// directly to [`pqc_certs::PqcSigner`].
+pub struct Key(PqcSigner);
 
 impl Key {
     /// Generates a new post-quantum keypair using `OsRng`.
     pub fn generate(algorithm: Algorithm) -> Result<Self, Error> {
-        Ok(Self(match algorithm {
-            Algorithm::MlDsa65 => KeyPair::Ml(Box::new(
-                MlDsa65Keypair::generate(&mut OsRng).map_err(|_| Error::Key)?,
-            )),
-            Algorithm::SlhDsaSha2_192s => KeyPair::Slh(Box::new(
-                SlhDsaSha2_192sKeypair::generate(&mut OsRng).map_err(|_| Error::Key)?,
-            )),
-        }))
+        PqcSigner::generate(algorithm.sig_algorithm(), &mut OsRng)
+            .map(Self)
+            .map_err(|_| Error::Key)
     }
 
     /// Encodes the verifying key as an RFC 9881 / RFC 9909 `SubjectPublicKeyInfo` (`parameters: None`).
     pub fn public_key(&self) -> Result<SubjectPublicKeyInfoOwned, Error> {
-        let (algorithm, public) = match &self.0 {
-            KeyPair::Ml(key) => (Algorithm::MlDsa65, key.public_key()),
-            KeyPair::Slh(key) => (Algorithm::SlhDsaSha2_192s, key.public_key()),
-        };
+        let public = self.0.public_key();
+        let algorithm = Algorithm::from_sig_algorithm(public.algorithm)?;
         Ok(SubjectPublicKeyInfoOwned {
             algorithm: AlgorithmIdentifierOwned {
                 oid: algorithm.oid(),
@@ -121,65 +125,25 @@ impl Key {
         })
     }
 
-    /// PKCS#8 with the RFC 9881 implicit seed choice or the RFC 9909 raw private key.
+    /// PKCS#8 PEM with the RFC 9881 `[0] IMPLICIT` 32-byte seed or RFC 9909 raw private key,
+    /// delegated directly to [`pqc_certs::PqcSigner::to_pkcs8_pem`].
     pub fn to_pkcs8_pem(&self) -> Result<Zeroizing<String>, Error> {
-        let (oid, raw) = match &self.0 {
-            KeyPair::Ml(key) => {
-                let seed = key.secret_key();
-                (
-                    ML_DSA_65,
-                    Zeroizing::new([&[0x80, 32][..], seed.bytes.as_slice()].concat()),
-                )
-            }
-            KeyPair::Slh(key) => (
-                SLH_DSA_SHA2_192S,
-                Zeroizing::new(key.secret_key().bytes.clone()),
-            ),
-        };
-        let private = PrivateKeyInfo::new(
-            pkcs8::AlgorithmIdentifierRef {
-                oid,
-                parameters: None,
-            },
-            &raw,
-        );
-        let der = Zeroizing::new(private.to_der()?);
-        Ok(Zeroizing::new(
-            pem::encode_string("PRIVATE KEY", LineEnding::LF, &der)
-                .map_err(x509_cert::der::Error::from)?,
-        ))
+        self.0.to_pkcs8_pem().map_err(|_| Error::Key)
     }
 
-    /// Parses an RFC 9881 (`ML-DSA-65` seed) or RFC 9909 (`SLH-DSA-SHA2-192s`) PKCS#8 PEM private key.
+    /// Parses an RFC 9881 (`ML-DSA-65` seed) or RFC 9909 (`SLH-DSA-SHA2-192s`) PKCS#8 PEM private key,
+    /// delegated directly to [`pqc_certs::PqcSigner::from_pkcs8_pem`].
     pub fn from_pkcs8_pem(pem_text: &[u8]) -> Result<Self, Error> {
-        let (label, der) = pem::decode_vec(pem_text).map_err(|_| Error::Key)?;
-        let der = Zeroizing::new(der);
-        if label != "PRIVATE KEY" {
-            return Err(Error::Key);
-        }
-        let key = PrivateKeyInfo::from_der(&der).map_err(|_| Error::Key)?;
-        if key.algorithm.parameters.is_some() || key.public_key.is_some() {
-            return Err(Error::Key);
-        }
-        Ok(Self(
-            match (Algorithm::from_oid(key.algorithm.oid)?, key.private_key) {
-                (Algorithm::MlDsa65, [0x80, 32, seed @ ..]) if seed.len() == 32 => KeyPair::Ml(
-                    Box::new(MlDsa65Keypair::from_secret_key_bytes(seed).map_err(|_| Error::Key)?),
-                ),
-                (Algorithm::SlhDsaSha2_192s, bytes) if bytes.len() == 96 => KeyPair::Slh(Box::new(
-                    SlhDsaSha2_192sKeypair::from_secret_key_bytes(bytes).map_err(|_| Error::Key)?,
-                )),
-                _ => return Err(Error::Key),
-            },
-        ))
+        let pem_str = std::str::from_utf8(pem_text).map_err(|_| Error::Key)?;
+        let signer = PqcSigner::from_pkcs8_pem(pem_str).map_err(|_| Error::Key)?;
+        Algorithm::from_sig_algorithm(signer.public_key().algorithm)?;
+        Ok(Self(signer))
     }
 
     fn sign(&self, message: &[u8]) -> Result<Signature, Error> {
-        match &self.0 {
-            KeyPair::Ml(key) => key.sign_ctx(&mut OsRng, b"", message),
-            KeyPair::Slh(key) => key.sign_ctx(&mut OsRng, b"", message),
-        }
-        .map_err(|_| Error::Signature)
+        self.0
+            .sign_ctx(&mut OsRng, b"", message)
+            .map_err(|_| Error::Signature)
     }
 }
 
@@ -332,10 +296,7 @@ pub fn issue_leaf(
         Usage::Route => vec![SERVER_AUTH, CLIENT_AUTH],
     };
     let subject_algorithm = Algorithm::from_oid(public.algorithm.oid)?;
-    let public_size = match subject_algorithm {
-        Algorithm::MlDsa65 => SigAlgorithm::MlDsa65.public_key_size(),
-        Algorithm::SlhDsaSha2_192s => SigAlgorithm::SlhDsaSha2_192s.public_key_size(),
-    };
+    let public_size = subject_algorithm.sig_algorithm().public_key_size();
     if public.algorithm.parameters.is_some()
         || public
             .subject_public_key
@@ -433,8 +394,8 @@ fn identifier(key: &SubjectPublicKeyInfoOwned) -> Result<OctetString, Error> {
     Ok(OctetString::new(&Sha256::digest(bytes)[..20])?)
 }
 
-/// Checks the certificate's signature against the supplied issuer. This primitive does not
-/// validate trust, names, extension policy, or validity dates.
+/// Checks the certificate's signature against the supplied issuer using [`pqc_certs::verify_signature_ctx`].
+/// This primitive does not validate trust, names, extension policy, or validity dates.
 pub fn verify_signature(cert: &Certificate, issuer: &Certificate) -> Result<(), Error> {
     let spki = &issuer.tbs_certificate.subject_public_key_info;
     if cert.tbs_certificate.issuer != issuer.tbs_certificate.subject {
@@ -446,7 +407,7 @@ pub fn verify_signature(cert: &Certificate, issuer: &Certificate) -> Result<(), 
     {
         return Err(Error::Signature);
     }
-    let alg = Algorithm::from_oid(spki.algorithm.oid)?;
+    let alg = Algorithm::from_oid(spki.algorithm.oid)?.sig_algorithm();
     let public = spki
         .subject_public_key
         .as_bytes()
@@ -454,31 +415,41 @@ pub fn verify_signature(cert: &Certificate, issuer: &Certificate) -> Result<(), 
         .to_vec();
     let signature = cert.signature.as_bytes().ok_or(Error::Signature)?.to_vec();
     let message = cert.tbs_certificate.to_der()?;
-    match alg {
-        Algorithm::MlDsa65 => MlDsa65Keypair::verify_ctx(
-            &SigPublicKey::new(SigAlgorithm::MlDsa65, public),
-            b"",
-            &message,
-            &Signature::new(SigAlgorithm::MlDsa65, signature),
-        ),
-        Algorithm::SlhDsaSha2_192s => SlhDsaSha2_192sKeypair::verify_ctx(
-            &SigPublicKey::new(SigAlgorithm::SlhDsaSha2_192s, public),
-            b"",
-            &message,
-            &Signature::new(SigAlgorithm::SlhDsaSha2_192s, signature),
-        ),
-    }
+    verify_signature_ctx(
+        &SigPublicKey::new(alg, public),
+        b"",
+        &message,
+        &Signature::new(alg, signature),
+        &PurePqcPolicy::level3_default(),
+    )
     .map_err(|_| Error::Signature)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pqc_certs::x509::X509PqcCert;
 
     #[test]
-    fn standard_profiles_round_trip_and_verify() {
+    fn standard_profiles_round_trip_and_cross_verify_with_pqc_certs() {
+        assert_eq!(ML_DSA_65.as_bytes(), pqc_certs::x509::OID_ML_DSA_65.as_bytes());
+        assert_eq!(
+            SLH_DSA_SHA2_192S.as_bytes(),
+            pqc_certs::x509::OID_SLH_DSA_SHA2_192S.as_bytes()
+        );
+        assert_eq!(
+            SERVER_AUTH.as_bytes(),
+            pqc_certs::x509::OID_KP_SERVER_AUTH.as_bytes()
+        );
+        assert_eq!(
+            CLIENT_AUTH.as_bytes(),
+            pqc_certs::x509::OID_KP_CLIENT_AUTH.as_bytes()
+        );
         let now = SystemTime::now();
+        let now_unix = now.duration_since(UNIX_EPOCH).unwrap().as_secs();
         let window = validity(now, Duration::from_secs(3600)).unwrap();
+        let policy = PurePqcPolicy::level3_default();
+
         for algorithm in [Algorithm::MlDsa65, Algorithm::SlhDsaSha2_192s] {
             let ca_key = Key::generate(algorithm).unwrap();
             let ca = self_signed_ca(&ca_key, "CN=root".parse().unwrap(), window).unwrap();
@@ -493,7 +464,9 @@ mod tests {
                 window,
             )
             .unwrap();
-            let decoded = Certificate::from_pem(leaf.to_pem(LineEnding::LF).unwrap()).unwrap();
+            let ca_pem = ca.to_pem(LineEnding::LF).unwrap();
+            let leaf_pem = leaf.to_pem(LineEnding::LF).unwrap();
+            let decoded = Certificate::from_pem(&leaf_pem).unwrap();
             assert_eq!(decoded.signature_algorithm.oid, algorithm.oid());
             assert!(decoded.signature_algorithm.parameters.is_none());
             assert!(decoded
@@ -502,12 +475,20 @@ mod tests {
                 .algorithm
                 .parameters
                 .is_none());
+
+            // Verify lossless PKCS#8 PEM roundtrip through `pqc_certs::x509`
             let pkcs8 = leaf_key.to_pkcs8_pem().unwrap();
             let restored = Key::from_pkcs8_pem(pkcs8.as_bytes()).unwrap();
             assert_eq!(
                 restored.public_key().unwrap(),
                 decoded.tbs_certificate.subject_public_key_info
             );
+
+            // Verify `pqc_certs::x509::X509PqcCert` parses and verifies the `aethel-tap` chain!
+            let pqc_ca = X509PqcCert::from_pem(&ca_pem).unwrap();
+            let pqc_leaf = X509PqcCert::from_pem(&leaf_pem).unwrap();
+            X509PqcCert::verify_chain(&pqc_leaf, &[], &pqc_ca, now_unix + 1, &policy).unwrap();
+
             verify_signature(&ca, &ca).unwrap();
             verify_signature(&decoded, &ca).unwrap();
             if algorithm == Algorithm::MlDsa65 {
