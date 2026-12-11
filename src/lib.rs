@@ -444,6 +444,115 @@ pub fn verify_signature(cert: &Certificate, issuer: &Certificate) -> Result<(), 
     .map_err(|_| Error::Signature)
 }
 
+/// Verifies a leaf certificate against a bundle of trusted root CAs using **complete verified
+/// `SubjectPublicKeyInfo` keys** for the trust decision, reserving AKI/SKI strictly as a
+/// non-authoritative candidate ordering hint, and enforcing exact EKU (`expected_usage`),
+/// validity window, and SAN hostname/IP matching (`expected_san`).
+pub fn verify_leaf_strict(
+    leaf: &Certificate,
+    trusted_roots: &[Certificate],
+    expected_usage: Usage,
+    expected_san: Option<&str>,
+    now: SystemTime,
+) -> Result<(), Error> {
+    if trusted_roots.is_empty() {
+        return Err(Error::Issuer);
+    }
+    let leaf_tbs = &leaf.tbs_certificate;
+    if !leaf_tbs
+        .get::<BasicConstraints>()?
+        .is_some_and(|(_, bc)| !bc.ca)
+        || !leaf_tbs
+            .get::<KeyUsage>()?
+            .is_some_and(|(_, ku)| ku.0.contains(KeyUsages::DigitalSignature))
+    {
+        return Err(Error::Name);
+    }
+
+    let (_, eku) = leaf_tbs.get::<ExtendedKeyUsage>()?.ok_or(Error::Name)?;
+    let usage_ok = match expected_usage {
+        Usage::Server => eku.0.as_slice() == [SERVER_AUTH],
+        Usage::Client => eku.0.as_slice() == [CLIENT_AUTH],
+        Usage::Route => {
+            eku.0.len() == 2 && eku.0.contains(&SERVER_AUTH) && eku.0.contains(&CLIENT_AUTH)
+        }
+    };
+    if !usage_ok {
+        return Err(Error::Name);
+    }
+
+    if let Some(target_name) = expected_san {
+        let (_, san) = leaf_tbs.get::<SubjectAltName>()?.ok_or(Error::Name)?;
+        let matched = if let Ok(ip) = target_name.parse::<std::net::IpAddr>() {
+            let target_octets = match ip {
+                std::net::IpAddr::V4(v4) => v4.octets().to_vec(),
+                std::net::IpAddr::V6(v6) => v6.octets().to_vec(),
+            };
+            san.0.iter().any(|gn| {
+                matches!(gn, GeneralName::IpAddress(oct) if oct.as_bytes() == target_octets.as_slice())
+            })
+        } else {
+            san.0.iter().any(|gn| {
+                matches!(gn, GeneralName::DnsName(dns) if dns.as_str().eq_ignore_ascii_case(target_name))
+            })
+        };
+        if !matched {
+            return Err(Error::Name);
+        }
+    }
+
+    let now_dur = now
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Validity)?;
+    if now_dur < leaf_tbs.validity.not_before.to_unix_duration()
+        || now_dur >= leaf_tbs.validity.not_after.to_unix_duration()
+    {
+        return Err(Error::Validity);
+    }
+
+    // AKI/SKI is used strictly as an ordering hint; trust requires full verified CA SPKI + signature!
+    let aki_hint = leaf_tbs
+        .get::<AuthorityKeyIdentifier>()?
+        .and_then(|(_, aki)| aki.key_identifier);
+
+    let mut ordered_candidates: Vec<&Certificate> = Vec::with_capacity(trusted_roots.len());
+    let mut non_matching_ski: Vec<&Certificate> = Vec::new();
+    for root in trusted_roots {
+        let ski_matches = match (
+            &aki_hint,
+            root.tbs_certificate.get::<SubjectKeyIdentifier>()?,
+        ) {
+            (Some(aki_id), Some((_, ski))) => aki_id == &ski.0,
+            _ => false,
+        };
+        if ski_matches {
+            ordered_candidates.push(root);
+        } else {
+            non_matching_ski.push(root);
+        }
+    }
+    ordered_candidates.extend(non_matching_ski);
+
+    for candidate_ca in ordered_candidates {
+        if require_ca(candidate_ca).is_err() {
+            continue;
+        }
+        let ca_val = candidate_ca.tbs_certificate.validity;
+        if now_dur < ca_val.not_before.to_unix_duration()
+            || now_dur >= ca_val.not_after.to_unix_duration()
+        {
+            continue;
+        }
+        // Verify full CA self-signature and full SPKI cryptographic signature on leaf
+        if verify_signature(candidate_ca, candidate_ca).is_ok()
+            && verify_signature(leaf, candidate_ca).is_ok()
+        {
+            return Ok(());
+        }
+    }
+    Err(Error::Signature)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,7 +560,10 @@ mod tests {
 
     #[test]
     fn standard_profiles_round_trip_and_cross_verify_with_pqc_certs() {
-        assert_eq!(ML_DSA_65.as_bytes(), pqc_certs::x509::OID_ML_DSA_65.as_bytes());
+        assert_eq!(
+            ML_DSA_65.as_bytes(),
+            pqc_certs::x509::OID_ML_DSA_65.as_bytes()
+        );
         assert_eq!(
             SLH_DSA_SHA2_192S.as_bytes(),
             pqc_certs::x509::OID_SLH_DSA_SHA2_192S.as_bytes()
@@ -521,6 +633,30 @@ mod tests {
 
             verify_signature(&ca, &ca).unwrap();
             verify_signature(&decoded, &ca).unwrap();
+            verify_leaf_strict(
+                &decoded,
+                std::slice::from_ref(&ca),
+                Usage::Route,
+                Some("localhost"),
+                now,
+            )
+            .unwrap();
+            assert!(verify_leaf_strict(
+                &decoded,
+                std::slice::from_ref(&ca),
+                Usage::Server,
+                Some("localhost"),
+                now
+            )
+            .is_err());
+            assert!(verify_leaf_strict(
+                &decoded,
+                std::slice::from_ref(&ca),
+                Usage::Route,
+                Some("wrong.host"),
+                now
+            )
+            .is_err());
             if algorithm == Algorithm::MlDsa65 {
                 verify_route(&decoded, &ca, &leaf_key, now).unwrap();
             }

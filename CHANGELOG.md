@@ -2,6 +2,10 @@
 
 All notable changes to `aethel-tap` are documented in this file in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.2.0] - Unreleased
+
+- Moved to pqc-certs 0.2.0 and pqc-sig 0.6.0.
+
 ## [0.1.0] - 2026-12-09
 
 ### Added
