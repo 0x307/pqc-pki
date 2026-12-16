@@ -1,4 +1,4 @@
-//! # `aethel-tap` — Trust Anchor Provisioning for Post-Quantum X.509 & PKCS#8 Private PKI
+//! # `pqc-pki` — Trust Anchor Provisioning for Post-Quantum X.509 & PKCS#8 Private PKI
 //!
 //! Ergonomic `x509_cert::Certificate` / `SystemTime` private PKI provisioning layer built on top
 //! of [`pqc_certs::x509`] (delegating RFC 9881 `ML-DSA-65` and RFC 9909 `SLH-DSA-SHA2-192s`
@@ -626,7 +626,7 @@ mod tests {
                 decoded.tbs_certificate.subject_public_key_info
             );
 
-            // Verify `pqc_certs::x509::X509PqcCert` parses and verifies the `aethel-tap` chain!
+            // Verify `pqc_certs::x509::X509PqcCert` parses and verifies the `pqc-pki` chain!
             let pqc_ca = X509PqcCert::from_pem(&ca_pem).unwrap();
             let pqc_leaf = X509PqcCert::from_pem(&leaf_pem).unwrap();
             X509PqcCert::verify_chain(&pqc_leaf, &[], &pqc_ca, now_unix + 1, &policy).unwrap();
