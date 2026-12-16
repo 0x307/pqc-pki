@@ -1,5 +1,5 @@
 [package]
-name = "aethel-tap"
+name = "pqc-pki"
 version = "0.2.0"
 edition = "2021"
 rust-version = "1.87"
@@ -7,8 +7,8 @@ authors = ["Kenneth Harper"]
 license = "Apache-2.0"
 description = "Post-quantum X.509v3 and PKCS#8 private PKI provisioning (RFC 9881 ML-DSA-65 & RFC 9909 SLH-DSA-SHAKE-192s / SLH-DSA-SHA2-192s) for OpenSSL 4, Go 1.27, and Rustls"
 homepage = "https://0x307.com/crates"
-repository = "https://github.com/0x307/aethel-tap"
-documentation = "https://docs.rs/aethel-tap"
+repository = "https://github.com/0x307/pqc-pki"
+documentation = "https://docs.rs/pqc-pki"
 readme = "README.md"
 keywords = ["post-quantum", "x509", "pkcs8", "ml-dsa", "pki"]
 categories = ["cryptography", "authentication"]

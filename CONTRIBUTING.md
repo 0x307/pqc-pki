@@ -1,4 +1,4 @@
-# Contributing to aethel-tap
+# Contributing to pqc-pki
 
 ## Current posture: not taking external PRs yet
 
