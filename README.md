@@ -1,5 +1,7 @@
 # `pqc-pki`
 
+Part of the [Hx4 Open-Source Primitives](https://0x307.com/crates), memory-safe Rust and WebAssembly cryptography built by 0x307.
+
 **Trust Anchor Provisioning (`pqc-pki`) — Standard Post-Quantum X.509v3 & PKCS#8 Private PKI Issuance (RFC 9881 `ML-DSA-65` & RFC 9909 `SLH-DSA-SHA2-192s`) for OpenSSL 4, Go 1.27, and Rustls.**
 
 Part of the **[0x307](https://0x307.com/crates)** post-quantum trust & transport Trifecta (`#![forbid(unsafe_code)]`, `std`, zero C-FFI in issuance).
@@ -12,7 +14,7 @@ Part of the **[0x307](https://0x307.com/crates)** post-quantum trust & transport
 
 - **RFC 9881 (`id-ml-dsa-65`, `2.16.840.1.101.3.4.3.18`)**:
   - Encodes `SubjectPublicKeyInfo` and `AlgorithmIdentifier` with `parameters` strictly `ABSENT` (never `NULL`).
-  - Serializes PKCS#8 private keys using the **RFC 9881 §6 `[0] IMPLICIT` 32-byte seed choice** (`0x80 0x20 || seed`), intended to interoperate with **OpenSSL 4**, **Go 1.27 `crypto/tls`** and **`aethel-tls`**.
+  - Serializes PKCS#8 private keys using the **RFC 9881 §6 `[0] IMPLICIT` 32-byte seed choice** (`0x80 0x20 || seed`), intended to interoperate with **OpenSSL 4**, **Go 1.27 `crypto/tls`** and **`pqc-tls`**.
 - **RFC 9909 (`id-slh-dsa-shake-192s`, `2.16.840.1.101.3.4.3.28`, and `id-slh-dsa-sha2-192s`, `2.16.840.1.101.3.4.3.22`)**:
   - Stateless hash-based root/offline PKI profiles with raw 96-byte PKCS#8 private key encoding.
 - **RFC 5280 Strict Profile Enforcement**:
@@ -33,7 +35,7 @@ which is not on crates.io yet, so this crate builds only with that repository cl
 one test in this repository exercises them.
 
 **Not covered here:** test coverage is thin (a single test) and there is no CI yet. Interoperability
-with OpenSSL 4, Go 1.27 and `aethel-tls` is a design target that no test in this repository
+with OpenSSL 4, Go 1.27 and `pqc-tls` is a design target that no test in this repository
 demonstrates.
 
 None of this has been independently audited, and there is no CMVP / FIPS 140-3 validation.
@@ -70,7 +72,7 @@ let route_cert = issue_leaf(
 // 3. Pre-flight validate the route chain, key match, SANs, and dual EKUs
 verify_route(&route_cert, &ca_cert, &route_key, now).unwrap();
 
-// 4. Export standard PEM artifacts for Go 1.27 NATS, OpenSSL 4, or aethel-tls
+// 4. Export standard PEM artifacts for Go 1.27 NATS, OpenSSL 4, or pqc-tls
 let cert_pem = route_cert.to_pem(LineEnding::LF).unwrap();
 let key_pem = route_key.to_pkcs8_pem().unwrap(); // Zeroizing<String>
 ```
@@ -84,7 +86,7 @@ Each repository in the `0x307` transport & PKI suite serves a distinct architect
 | Crate | Environment & Crypto Posture | Primary Role |
 |---|---|---|
 | **`pqc-pki`** (this crate) | `std`, Pure-Rust (`pqc-certs` + `x509-cert`) | **Standard X.509v3 & PKCS#8 Trust Anchor Provisioning** (RFC 9881 `ML-DSA-65` & RFC 9909 `SLH-DSA-SHA2-192s`) for OpenSSL 4, Go 1.27 `nats-server`, and `aethel-tls`. |
-| [`aethel-tls`](https://github.com/0x307/aethel-tls) | `std`, `tokio` + `rustls` + `aws-lc-rs` | **Hybrid TLS 1.3 Runtime & Hot-Reloading mTLS Engine** (`X25519MLKEM768` key exchange + `ML-DSA-65` mutual TLS, Windows DACL / Unix `0600` key-permission guards, atomic reload, fail-closed policy). |
+| [`pqc-tls`](https://github.com/0x307/pqc-tls) | `std`, `tokio` + `rustls` + `aws-lc-rs` | **Hybrid TLS 1.3 Runtime & Hot-Reloading mTLS Engine** (`X25519MLKEM768` key exchange + `ML-DSA-65` mutual TLS, Windows DACL / Unix `0600` key-permission guards, atomic reload, fail-closed policy). |
 | [`pqc-certs`](https://github.com/0x307/pqc-certs) | `#![no_std]` + `alloc`, WASM-native (`wasm32-wasip2`), **100% Zero-Classical** | **Pure-PQC Native Certificates, Dual-Signed `ValidatorRoster`s, Fail-Closed Revocation, and `no_std` X.509/PKCS#8 Bridge** (the base for `pqc-pki`). |
 
 **Audit status:** `pqc-pki` has not yet undergone an independent third-party security audit and holds no NIST CMVP / FIPS 140-3 certificate. See [`SECURITY.md`](./SECURITY.md) and [`STABILITY.md`](./STABILITY.md).
